@@ -1,1 +1,9 @@
-Nz jos
+# Statistical Analysis of House Prices
+This project is an assignment for the Statistical Inference and Modelling course. The goal of the project is to perform a **formal statistical analysis** of the dataset and build a **general linear model that predicts the sale price** of a property using the predictor variables. The project was done in a group of 3 people and was written in **R programming language**. The project contains the following steps:
+
+1. Missing value handling: The value 0 was given for missing numerical variables where it made sense, like number of fireplaces, while other missing data was imputed using MICE.
+2. Discovery and handling of outliers: Univariate outliers were chosen based on the inter-quartile range (IQR). Severe outliers, i.e. values exceeding the median by 3*IQR were few and so removed to enable building a better model. Mutlivariate outliers were discovered using moutlier function in R, which uses Mahalanobis distance. These were alse few and subsequently removed. The removed outliers were kept separately, but their analysis was outside the scope of this assignment.
+3. Each variable was analyzed individually: The analysis included normality, autocorrelation and correlation with the target variable.
+4. Feature transformation: The transformation were log-transform, and polynomial transformation using MLE as well as categorization of certain numerical variables
+5. Model: Model was built iteratively by adding the most influential (transformed) factors and their interactions. The final model is the following (written in R):\\lm(df$SalePrice ~ df$OverallQual3*df$GarageCars_transformed + df$GarageCars_transformed*df$GarageType2 + df$YearBuilt + df$Fireplaces + df$X2ndFlrSF + df$BsmtFinSF1 + df$Neighborhood + df$GrLivArea*df$OverallCond + df$outliers*df$f.GarageCar + df$TotalPorchSF + df$Bathrooms)
+6. Residual analysis
