@@ -1,0 +1,1591 @@
+---
+title: "SIM Project: House Prices"
+author: "Alex, Aki, Clate"
+date: "2023-11-18"
+output: pdf_document
+---
+
+```{r}
+options(contrasts=c("contr.treatment","contr.treatment"))
+if(!is.null(dev.list())) dev.off()
+rm(list=ls())
+library(dplyr)
+library(mice)
+library(lmtest)
+library(FactoMineR)
+library(car)
+library(ggplot2)
+library(corrplot)
+```
+
+```{r}
+df = read.table("train.csv", header=T, sep=",")
+df_test = read.table("test.csv", header=T, sep=",")
+attach(df)
+```
+Explore dataframe, dimensions, columns, rows
+```{r}
+names(df)
+dim(df)
+head(df)
+str(df)
+```
+
+```{r}
+# summary(df)
+```
+
+
+```{r}
+df[sapply(df, is.character)] <- lapply(df[sapply(df, is.character)], as.factor)
+#str(df)
+nums <- unlist(lapply(df, is.numeric), use.names = FALSE)
+df_nums = df[,nums]
+df_fact = df[c(3,6,10,13,26,30,33,59,40,80)]
+df = cbind(df_nums, df_fact)
+#summary(df)
+
+df_test[sapply(df_test, is.character)] <- lapply(df_test[sapply(df_test, is.character)], as.factor)
+nums <- unlist(lapply(df_test, is.numeric), use.names = FALSE)
+df_nums = df_test[,nums]
+df_fact = df_test[c(3,6,10,13,26,30,33,59,40,80)]
+df_test = cbind(df_nums, df_fact)
+```
+
+
+Find percentage of missings in dataframe
+```{r}
+missing_mean = mean(is.na(df)) ;missing_mean*100
+```
+
+
+Store and print a dataframe with number and percentage of missing values in columns
+```{r}
+cols_miss <- function(){
+  # Count missing values per variable
+  missing_count_per_variable <- colSums(is.na(df))
+  
+  # Create a data frame to store the results
+  missing_summary <- data.frame(
+    Variable = names(missing_count_per_variable),
+    Missing_Count = missing_count_per_variable,
+    Percentage = (missing_count_per_variable*100)/nrow(df)
+  )
+  
+  # Rank variables by the number of missing values
+  missing_summary <- missing_summary %>%
+    arrange(desc(Missing_Count))
+  
+  # Print or view the missing summary
+  return(missing_summary)
+}
+print(head(cols_miss(),7))
+```
+
+According to data description, NA in GarageType means no'Garage' and in BsmtExposure means no basement. So convert NAs to 'No Garage' and 'No Basement'. In 'GarageYrBlt' it is similar, but because it has numeric values we replace NAs with 0.
+```{r}
+df$GarageType <- factor(df$GarageType, levels = c(levels(df$GarageType), 'No Garage'))
+df$GarageType[is.na(df$GarageType)] <- 'No Garage'
+df$GarageYrBlt[is.na(df$GarageYrBlt)] <- 0
+df$BsmtExposure <- factor(df$BsmtExposure, levels = c(levels(df$BsmtExposure), 'No Basement'))
+df$BsmtExposure[is.na(df$BsmtExposure)] <- 'No Basement'
+```
+
+Store and print a dataframe with number and percentage of missing values in columns. Now these are the true missing values
+```{r}
+print(head(cols_miss()))
+```
+Now, we have to impute missing values in 3 columns. 'LotFrontage' and 'MasVnrArea' are numerical variables, while 'MasVnrType'is a categorical variable. MICE is going to be used because it can handle both categorical and numerical variables and because it usually performs better.
+```{r}
+mice.mod <- mice(df[, names(df) %in% c("LotFrontage", "MasVnrArea", "MasVnrType")], method = "pmm")
+mice.output <- complete(mice.mod)
+```
+
+
+Plotting and showing differences before and after imputation in LotFrontage, MasVnrType, MasVnrArea. Plots and number comparisons as well.
+```{r}
+par(mfrow = c(3,2))
+# Plot the distribution in the original data
+barplot(table(df$LotFrontage), main = 'LotFrontage: Original Data',
+        col = 'skyblue')
+barplot(table(mice.output$LotFrontage), main = 'LotFrontage: MICE Imputation',
+        col = 'lightblue')
+
+barplot(table(df$MasVnrType), main = 'MasVnrType: Original Data',
+        col = 'skyblue')
+barplot(table(mice.output$MasVnrType), main = 'MasVnrType: MICE Imputation',
+        col = 'lightblue')
+
+barplot(table(df$MasVnrArea), main = 'MasVnrArea: Original Data',
+        col = 'skyblue')
+barplot(table(mice.output$MasVnrArea), main = 'MasVnrArea: MICE Imputation',
+        col = 'lightblue')
+```
+
+```{r}
+print("LotFrontage")
+print("Original:")
+summary(df$LotFrontage)
+print("MICE:")
+summary(mice.output$LotFrontage)
+
+print("MasVnrType")
+print("Original:")
+table(df$MasVnrType)
+prop.table(table(df$MasVnrType)) * 100
+print("MICE:")
+table(mice.output$MasVnrType)
+prop.table(table(mice.output$MasVnrType)) * 100
+
+print("MasVnrArea")
+print("Original:")
+summary(df$MasVnrArea)
+print("MICE:")
+summary(mice.output$MasVnrArea)
+
+df$LotFrontage = mice.output$LotFrontage
+df$MasVnrArea = mice.output$MasVnrArea
+df$MasVnrType = mice.output$MasVnrType
+```
+
+
+```{r}
+df$outliers <- rep(0, nrow(df))
+df$sevoutliers <- rep(0, nrow(df))
+
+outliers_det <- function(column, outl, soutl) {
+  Boxplot(column)
+  v <- summary(column)
+  iqr = v[5] - v[2]
+  umout = v[5] + 1.5*iqr
+  lmout = v[2] - 1.5*iqr
+  usout = v[5] + 3*iqr
+  lsout = v[2] - 3*iqr
+  Boxplot(column, id=list(n=Inf, labels=row.names(df)))
+  abline(h=umout, col='red',lwd=3) 
+  abline(h=lmout, col='red',lwd=3) 
+  abline(h=usout, col='green',lwd=3) 
+  abline(h=lsout, col='green',lwd=3)
+  ll = which(column>umout | column <lmout)
+  lls = which(column>usout | column <lsout)
+  outl <- outl + as.integer(row.names(df) %in% row.names(df[ll, ]))
+  soutl <- soutl + as.integer(row.names(df) %in% row.names(df[lls, ]))
+
+  cat('nof mild outliers: ', length(ll))
+  cat("\n")
+  cat("\n")
+  cat('rows with mild outliers: ', row.names(df[ll,]))
+  cat("\n")
+  cat("\n")
+  cat('values of mild outliers: ', column[ll])
+  cat("\n")
+  cat("\n")
+  cat('nof severe outliers: ', length(lls))
+  cat("\n")
+  cat("\n")
+  cat('rows with severe outliers: ', row.names(df[lls,]))
+  cat("\n")
+  cat("\n")
+  cat('values of severe outliers: ', column[lls])
+  return (list(res1=outl, res2=soutl))
+}
+```
+
+```{r}
+tests <- function(column) {
+  print(shapiro.test(column))
+  acf(column)
+  print(dwtest(column~1))
+}
+```
+
+
+
+variable 1: Id
+```{r}
+summary(df$Id)
+```
+
+variable 2: MSSubClass
+```{r}
+summary(df$MSSubClass)
+table(df$MSSubClass)
+hist(df$MSSubClass)
+```
+
+
+variable 3: LotFrontage
+```{r}
+col = df$LotFrontage
+summary(col)
+hist(df$LotFrontage)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.LotFrontage <- ifelse(col <= 60, 1, ifelse(col > 60 & col <= 70, 2, ifelse(col > 70 & col <= 80, 3, ifelse(col > 80, 4,0)))) 
+df$f.LotFrontage <- factor(df$f.LotFrontage,labels=c("FewLotFrontage","FewMidLotFrontage","MidAlotLotFrontage","AlotLotFrontage"), order = T, levels=c(1,2,3,4))
+table(df$f.LotFrontage)
+
+col = df_test$LotFrontage
+df_test$f.LotFrontage <- ifelse(col <= 60, 1, ifelse(col > 60 & col <= 70, 2, ifelse(col > 70 & col <= 80, 3, ifelse(col > 80, 4,0)))) 
+fcol = df_test$f.LotFrontage
+df_test$f.LotFrontage <- factor(fcol,labels=c("FewLotFrontage","FewMidLotFrontage","MidAlotLotFrontage","AlotLotFrontage"), order = T, levels=c(1,2,3,4))
+```
+
+
+variable 4: LotArea
+```{r}
+col = df$LotArea
+v = summary(col);v
+hist(df$LotArea, breaks=30)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.LotArea <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[3], 2, ifelse(col > v[3] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.LotArea
+df$f.LotArea<- factor(fcol,labels=c("SmallLotArea","SmallMidLotArea","MidHighLotArea","HighLotArea"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$LotArea
+df_test$f.LotArea <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[3], 2, ifelse(col > v[3] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.LotArea
+df_test$f.LotArea<- factor(fcol,labels=c("SmallLotArea","SmallMidLotArea","MidHighLotArea","HighLotArea"), order = T, levels=c(1,2,3,4))
+```
+
+
+variable 5: OverallQual     
+```{r}
+col = df$OverallQual
+v = summary(col);v
+hist(df$OverallQual)
+table(col)
+```
+variable 6: OverallCond 
+```{r}
+col = df$OverallCond
+hist(df$OverallCond)
+v = summary(col);v
+table(col)
+```
+variable 7: YearBuilt
+```{r}
+col = df$YearBuilt
+v = summary(col);v
+hist(df$YearBuilt)
+Boxplot(col)
+```
+variable 8: YearRemodAdd 
+```{r}
+col = df$YearRemodAdd 
+hist(df$YearRemodAdd)
+v = summary(col);v
+Boxplot(col)
+```
+variable 9: MasVnrArea
+```{r}
+col = df$MasVnrArea
+hist(df$MasVnrArea)
+v = summary(col);v
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.MasVnrArea <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.MasVnrArea
+df$f.MasVnrArea<- factor(fcol,labels=c("SmallMasVnrArea","SmallMidMasVnrArea","MidHighMasVnrArea","HighMasVnrArea"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$MasVnrArea
+df_test$f.MasVnrArea <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.MasVnrArea
+df_test$f.MasVnrArea<- factor(fcol,labels=c("SmallMasVnrArea","SmallMidMasVnrArea","MidHighMasVnrArea","HighMasVnrArea"), order = T, levels=c(1,2,3,4))
+```
+variable 10: BsmtFinSF1
+```{r}
+col = df$BsmtFinSF1 
+v = summary(col);v
+hist(df$BsmtFinSF1, breaks=30)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.BsmtFinSF1 <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.BsmtFinSF1
+df$f.BsmtFinSF1<- factor(fcol,labels=c("SmallBsmtFinSF1","SmallMidBsmtFinSF1","MidHighBsmtFinSF1","HighBsmtFinSF1"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$BsmtFinSF1 
+df_test$f.BsmtFinSF1 <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.BsmtFinSF1
+df_test$f.BsmtFinSF1<- factor(fcol,labels=c("SmallBsmtFinSF1","SmallMidBsmtFinSF1","MidHighBsmtFinSF1","HighBsmtFinSF1"), order = T, levels=c(1,2,3,4))
+```
+
+variable 11: BsmtFinSF2
+```{r}
+col = df$BsmtFinSF2 
+v = summary(col);v
+hist(df$BsmtFinSF2, breaks=20)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.BsmtFinSF2 <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.BsmtFinSF2
+df$f.BsmtFinSF2<- factor(fcol,labels=c("SmallBsmtFinSF2","SmallMidBsmtFinSF2","MidHighBsmtFinSF2","HighBsmtFinSF2"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$BsmtFinSF2 
+df_test$f.BsmtFinSF2 <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.BsmtFinSF2
+df_test$f.BsmtFinSF2<- factor(fcol,labels=c("SmallBsmtFinSF2","SmallMidBsmtFinSF2","MidHighBsmtFinSF2","HighBsmtFinSF2"), order = T, levels=c(1,2,3,4))
+```
+
+variable 12: TotalBsmtSF
+```{r}
+col = df$TotalBsmtSF
+v = summary(col);v
+hist(df$TotalBsmtSF)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.TotalBsmtSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.TotalBsmtSF
+df$f.TotalBsmtSF<- factor(fcol,labels=c("SmallTotalBsmtSF","SmallMidTotalBsmtSF","MidHighTotalBsmtSF","HighTotalBsmtSF"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$TotalBsmtSF
+df_test$f.TotalBsmtSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.TotalBsmtSF
+df_test$f.TotalBsmtSF<- factor(fcol,labels=c("SmallTotalBsmtSF","SmallMidTotalBsmtSF","MidHighTotalBsmtSF","HighTotalBsmtSF"), order = T, levels=c(1,2,3,4))
+```
+variable 13: X1stFlrSF 
+```{r}
+col = df$X1stFlrSF
+v = summary(col);v
+hist(df$X1stFlrSF)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.X1stFlrSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.X1stFlrSF
+df$f.X1stFlrSF<- factor(fcol,labels=c("SmallX1stFlrSF","SmallMidX1stFlrSF","MidHighX1stFlrSF","HighX1stFlrSF"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$X1stFlrSF
+df_test$f.X1stFlrSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.X1stFlrSF
+df_test$f.X1stFlrSF<- factor(fcol,labels=c("SmallX1stFlrSF","SmallMidX1stFlrSF","MidHighX1stFlrSF","HighX1stFlrSF"), order = T, levels=c(1,2,3,4))
+```
+variable 14: X2ndFlrSF 
+```{r}
+col = df$X2ndFlrSF
+v = summary(col);v
+hist(df$X2ndFlrSF)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.X2ndFlrSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.X2ndFlrSF
+df$f.X2ndFlrSF<- factor(fcol,labels=c("SmallX2ndFlrSF","SmallMidX2ndFlrSF","MidHighX2ndFlrSF","HighX2ndFlrSF"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$X2ndFlrSF
+df_test$f.X2ndFlrSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.X2ndFlrSF
+df_test$f.X2ndFlrSF<- factor(fcol,labels=c("SmallX2ndFlrSF","SmallMidX2ndFlrSF","MidHighX2ndFlrSF","HighX2ndFlrSF"), order = T, levels=c(1,2,3,4))
+```
+variable 15: LowQualFinSF 
+```{r}
+col = df$LowQualFinSF
+v = summary(col);v
+hist(df$LowQualFinSF)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.LowQualFinSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.LowQualFinSF
+df$f.LowQualFinSF<- factor(fcol,labels=c("SmallLowQualFinSF","SmallMidLowQualFinSF","MidHighLowQualFinSF","HighLowQualFinSF"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$LowQualFinSF
+df_test$f.LowQualFinSF <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.LowQualFinSF
+df_test$f.LowQualFinSF<- factor(fcol,labels=c("SmallLowQualFinSF","SmallMidLowQualFinSF","MidHighLowQualFinSF","HighLowQualFinSF"), order = T, levels=c(1,2,3,4))
+```
+variable 16: GrLivArea 
+```{r}
+col = df$GrLivArea 
+v = summary(col);v
+hist(df$GrLivArea)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.GrLivArea  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.GrLivArea 
+df$f.GrLivArea <- factor(fcol,labels=c("SmallGrLivArea","SmallMidGrLivArea","MidHighGrLivArea","HighGrLivArea"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$GrLivArea 
+df_test$f.GrLivArea  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.GrLivArea 
+df_test$f.GrLivArea <- factor(fcol,labels=c("SmallGrLivArea","SmallMidGrLivArea","MidHighGrLivArea","HighGrLivArea"), order = T, levels=c(1,2,3,4))
+```
+variable 17: BsmtFullBath
+```{r}
+col = df$BsmtFullBath 
+v = summary(col);v
+hist(df$BsmtFullBath)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.BsmtFullBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.BsmtFullBath 
+df$f.BsmtFullBath <- factor(fcol,labels=c("FewBsmtFullBath","FewMidBsmtFullBath","MidAlotBsmtFullBath","AlotBsmtFullBath"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$BsmtFullBath 
+df_test$f.BsmtFullBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.BsmtFullBath 
+df_test$f.BsmtFullBath <- factor(fcol,labels=c("FewBsmtFullBath","FewMidBsmtFullBath","MidAlotBsmtFullBath","AlotBsmtFullBath"), order = T, levels=c(1,2,3,4))
+```               
+variable 18: BsmtHalfBath
+```{r}
+col = df$BsmtHalfBath 
+v = summary(col);v
+hist(df$BsmtHalfBath)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.BsmtHalfBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.BsmtHalfBath 
+df$f.BsmtHalfBath <- factor(fcol,labels=c("FewBsmtHalfBath","FewMidBsmtHalfBath","MidAlotBsmtHalfBath","AlotBsmtHalfBath"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$BsmtHalfBath 
+df_test$f.BsmtHalfBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.BsmtHalfBath 
+df_test$f.BsmtHalfBath <- factor(fcol,labels=c("FewBsmtHalfBath","FewMidBsmtHalfBath","MidAlotBsmtHalfBath","AlotBsmtHalfBath"), order = T, levels=c(1,2,3,4))
+```                 
+variable 19: FullBath
+```{r}
+col = df$FullBath 
+v = summary(col);v
+hist(df$FullBath)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.FullBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.FullBath 
+df$f.FullBath<- factor(fcol,labels=c("FewFullBath","FewMidFullBath","MidAlotFullBath","AlotFullBath"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$FullBath 
+df_test$f.FullBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.FullBath 
+df_test$f.FullBath <- factor(fcol,labels=c("FewFullBath","FewMidFullBath","MidAlotFullBath","AlotFullBath"), order = T, levels=c(1,2,3,4))
+```  
+variable 20: HalfBath
+```{r}
+col = df$HalfBath 
+v = summary(col);v
+hist(df$HalfBath)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.HalfBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.HalfBath 
+df$f.HalfBath<- factor(fcol,labels=c("FewHalfBath","FewMidHalfBath","MidAlotHalfBath","AlotHalfBath"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$HalfBath 
+df_test$f.HalfBath  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.HalfBath 
+df_test$f.HalfBath <- factor(fcol,labels=c("FewHalfBath","FewMidHalfBath","MidAlotHalfBath","AlotHalfBath"), order = T, levels=c(1,2,3,4))
+```  
+
+variable 21: BedroomAbvGr
+```{r}
+col = df$BedroomAbvGr
+v = summary(col);v
+hist(df$BedroomAbvGr)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.BedroomAbvGr  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.BedroomAbvGr 
+df$f.BedroomAbvGr<- factor(fcol,labels=c("FewBedroomAbvGr","FewMidBedroomAbvGr","MidAlotBedroomAbvGr","AlotBedroomAbvGr"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$BedroomAbvGr
+df_test$f.BedroomAbvGr  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.BedroomAbvGr 
+df_test$f.BedroomAbvGr <- factor(fcol,labels=c("FewBedroomAbvGr","FewMidBedroomAbvGr","MidAlotBedroomAbvGr","AlotBedroomAbvGr"), order = T, levels=c(1,2,3,4))
+```  
+
+variable 22: KitchenAbvGr
+```{r}
+col = df$KitchenAbvGr
+v = summary(col);v
+hist(df$KitchenAbvGr)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.KitchenAbvGr  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.KitchenAbvGr 
+df$f.KitchenAbvGr<- factor(fcol,labels=c("FewKitchenAbvGr","FewMidKitchenAbvGr","MidAlotKitchenAbvGr","AlotKitchenAbvGr"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$KitchenAbvGr
+df_test$f.KitchenAbvGr  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.KitchenAbvGr 
+df_test$f.KitchenAbvGr <- factor(fcol,labels=c("FewKitchenAbvGr","FewMidKitchenAbvGr","MidAlotKitchenAbvGr","AlotKitchenAbvGr"), order = T, levels=c(1,2,3,4))
+``` 
+variable 23: TotRmsAbvGr
+```{r}
+col = df$TotRmsAbvGr
+v = summary(col);v
+hist(df$TotRmsAbvGrd)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.TotRmsAbvGr  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.TotRmsAbvGr 
+df$f.TotRmsAbvGr<- factor(fcol,labels=c("FewTotRmsAbvGr","FewMidTotRmsAbvGr","MidAlotTotRmsAbvGr","AlotTotRmsAbvGr"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$TotRmsAbvGr
+df_test$f.TotRmsAbvGr  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.TotRmsAbvGr 
+df_test$f.TotRmsAbvGr <- factor(fcol,labels=c("FewTotRmsAbvGr","FewMidTotRmsAbvGr","MidAlotTotRmsAbvGr","AlotTotRmsAbvGr"), order = T, levels=c(1,2,3,4))
+``` 
+variable 24: Fireplaces
+```{r}
+col = df$Fireplaces
+v = summary(col);v
+hist(df$Fireplaces)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.Fireplaces  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.Fireplaces
+df$f.Fireplaces<- factor(fcol,labels=c("FewFireplaces","FewMidFireplaces","MidAlotFireplaces","AlotFireplaces"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$Fireplaces
+df_test$f.Fireplaces  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.Fireplaces
+df_test$f.Fireplaces<- factor(fcol,labels=c("FewFireplaces","FewMidFireplaces","MidAlotFireplaces","AlotFireplaces"), order = T, levels=c(1,2,3,4))
+``` 
+variable 25: GarageYrBlt
+```{r}
+col = df$GarageYrBlt
+hist(df$GarageYrBlt)
+v = summary(col);v
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+``` 
+variable 26: GarageCars
+```{r}
+col = df$GarageCars
+hist(df$GarageCars)
+v = summary(col);v
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.GarageCars  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.GarageCars
+df$f.GarageCars<- factor(fcol,labels=c("FewGarageCars","FewMidGarageCars","MidAlotGarageCars","AlotGarageCars"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$GarageCars
+df_test$f.GarageCars  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.GarageCars
+df_test$f.GarageCars<- factor(fcol,labels=c("FewGarageCars","FewMidGarageCars","MidAlotGarageCars","AlotGarageCars"), order = T, levels=c(1,2,3,4))
+``` 
+variable 27: GarageArea
+```{r}
+col = df$GarageArea
+v = summary(col);v
+hist(df$GarageArea, breaks=30)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.GarageArea  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.GarageArea
+df$f.GarageArea<- factor(fcol,labels=c("SmallGarageArea","SmallMidGarageArea","MidBigGarageArea","BigGarageArea"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$GarageArea
+df_test$f.GarageArea <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.GarageArea
+df_test$f.GarageArea<- factor(fcol,labels=c("SmallGarageArea","SmallMidGarageArea","MidBigGarageArea","BigGarageArea"), order = T, levels=c(1,2,3,4))
+``` 
+
+variable 28: WoodDeckSF
+```{r}
+col = df$WoodDeckSF
+v = summary(col);v
+hist(df$WoodDeckSF)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.WoodDeckSF  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.WoodDeckSF
+df$f.WoodDeckSF<- factor(fcol,labels=c("SmallWoodDeckSF","SmallMidWoodDeckSF","MidBigWoodDeckSF","BigWoodDeckSF"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$WoodDeckSF
+df_test$f.WoodDeckSF  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.WoodDeckSF
+df_test$f.WoodDeckSF<- factor(fcol,labels=c("SmallWoodDeckSF","SmallMidWoodDeckSF","MidBigWoodDeckSF","BigWoodDeckSF"), order = T, levels=c(1,2,3,4))
+``` 
+
+variable 29: OpenPorchSF
+```{r}
+col = df$OpenPorchSF
+v = summary(col);v
+hist(df$OpenPorchSF)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.OpenPorchSF  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.OpenPorchSF
+df$f.OpenPorchSF<- factor(fcol,labels=c("SmallOpenPorchSF","SmallMidOpenPorchSF","MidBigOpenPorchSF","BigOpenPorchSF"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$OpenPorchSF
+df_test$f.OpenPorchSF  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.OpenPorchSF
+df_test$f.OpenPorchSF<- factor(fcol,labels=c("SmallOpenPorchSF","SmallMidOpenPorchSF","MidBigOpenPorchSF","BigOpenPorchSF"), order = T, levels=c(1,2,3,4))
+``` 
+variable 30: EnclosedPorch
+```{r}
+col = df$EnclosedPorch
+v = summary(col);v
+hist(df$EnclosedPorch)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.EnclosedPorch  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.EnclosedPorch
+df$f.EnclosedPorch<- factor(fcol,labels=c("SmallEnclosedPorch","SmallMidEnclosedPorch","MidBigEnclosedPorch","BigEnclosedPorch"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$EnclosedPorch
+df_test$f.EnclosedPorch  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.EnclosedPorch
+df_test$f.EnclosedPorch<- factor(fcol,labels=c("SmallEnclosedPorch","SmallMidEnclosedPorch","MidBigEnclosedPorch","BigEnclosedPorch"), order = T, levels=c(1,2,3,4))
+``` 
+
+variable 31: X3SsnPorch
+```{r}
+col = df$X3SsnPorch
+hist(df$X3SsnPorch)
+v = summary(col);v
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.X3SsnPorch  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.X3SsnPorch
+df$f.X3SsnPorch<- factor(fcol,labels=c("SmallX3SsnPorch","SmallMidX3SsnPorch","MidBigX3SsnPorch","BigX3SsnPorch"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$X3SsnPorch
+df_test$f.X3SsnPorch  <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.X3SsnPorch
+df_test$f.X3SsnPorch<- factor(fcol,labels=c("SmallX3SsnPorch","SmallMidX3SsnPorch","MidBigX3SsnPorch","BigX3SsnPorch"), order = T, levels=c(1,2,3,4))
+``` 
+variable 32: ScreenPorch 
+```{r}
+col = df$ScreenPorch 
+v = summary(col);v
+hist(df$ScreenPorch)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.ScreenPorch   <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.ScreenPorch 
+df$f.ScreenPorch<- factor(fcol,labels=c("SmallScreenPorch","SmallMidScreenPorch","MidBigScreenPorch","BigScreenPorch"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$ScreenPorch 
+df_test$f.ScreenPorch   <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.ScreenPorch 
+df_test$f.ScreenPorch <- factor(fcol,labels=c("SmallScreenPorch","SmallMidScreenPorch","MidBigScreenPorch","BigScreenPorch"), order = T, levels=c(1,2,3,4))
+``` 
+variable 33: PoolArea 
+```{r}
+col = df$PoolArea
+hist(df$PoolArea, breaks=30)
+v = summary(col);v
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.PoolArea   <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.PoolArea
+df$f.PoolArea<- factor(fcol,labels=c("SmallPoolArea","SmallMidPoolArea","MidBigPoolArea","BigPoolArea"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$PoolArea
+df_test$f.PoolArea   <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.PoolArea
+df_test$f.PoolArea<- factor(fcol,labels=c("SmallPoolArea","SmallMidPoolArea","MidBigPoolArea","BigPoolArea"), order = T, levels=c(1,2,3,4))
+``` 
+variable 34: MiscVal
+```{r}
+col = df$MiscVal
+v = summary(col);v
+hist(df$MiscVal)
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.MiscVal <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.MiscVal
+df$f.MiscVal<- factor(fcol,labels=c("SmallMiscVal","SmallMidMiscVal","MidBigMiscVal","BigMiscVal"), order = T, levels=c(1,2,3,4))
+table(fcol)
+
+col = df_test$MiscVal
+df_test$f.MiscVal <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df_test$f.MiscVal
+df_test$f.MiscVal<- factor(fcol,labels=c("SmallMiscVal","SmallMidMiscVal","MidBigMiscVal","BigMiscVal"), order = T, levels=c(1,2,3,4))
+``` 
+variable 35: MoSold
+```{r}
+col = df$MoSold
+hist(df$MoSold)
+v = summary(col);v
+Boxplot(df$MoSold)
+``` 
+variable 36: YrSold
+```{r}
+col = df$YrSold
+hist(df$YrSold)
+v = summary(col);v
+Boxplot(col)
+``` 
+variable 37: SalePrice
+```{r}
+col = df$SalePrice
+hist(df$SalePrice, breaks = 30, freq = F)
+curve(dnorm(x, mean(df$SalePrice), sd(df$SalePrice)), add = T)
+v = summary(col);v
+res = outliers_det(col, df$outliers, df$sevoutliers)
+df$outliers = res$res1
+df$sevoutliers = res$res2
+tests(col)
+df$f.SalePrice <- ifelse(col <= v[2], 1, ifelse(col > v[2] & col <= v[4], 2, ifelse(col > v[4] & col <= v[5], 3, ifelse(col > v[5], 4,0)))) 
+fcol = df$f.SalePrice
+df$f.SalePrice<- factor(fcol,labels=c("SmallSalePrice","SmallMidSalePrice","MidHighSalePrice","HighSalePrice"), order = T, levels=c(1,2,3,4))
+table(fcol)
+ggplot(data=df, aes(SalePrice, y = ..density..)) + geom_histogram(breaks=seq(0, max(df$SalePrice), by=1000), col='lightblue', fill='steelblue') + geom_density(lwd=1, col='red') + labs(title="Histogram for SalePrice with density", x="Price", y="Count")
+``` 
+variable 38: MSZoning
+```{r}
+col = df$MSZoning
+v = summary(col);v
+``` 
+variable 39: Street
+```{r}
+col = df$Street
+v = summary(col);v
+``` 
+variable 40: Utilities
+```{r}
+col = df$Utilities
+v = summary(col);v
+``` 
+
+variable 41: Neighborhood
+```{r}
+col = df$Neighborhood
+v = summary(col);v
+``` 
+variable 42:MasVnrType   
+```{r}
+col = df$MasVnrType
+v = summary(col);v
+``` 
+variable 43:Foundation  
+```{r}
+col = df$Foundation
+v = summary(col);v
+``` 
+variable 44:BsmtExposure
+```{r}
+col = df$BsmtExposure
+v = summary(col);v
+``` 
+variable 45:GarageType
+```{r}
+col = df$GarageType
+v = summary(col);v
+``` 
+variable 46:Heating 
+```{r}
+col = df$Heating
+v = summary(col);v
+``` 
+
+variable 47:SaleCondition
+```{r}
+col = df$SaleCondition
+v = summary(col);v
+``` 
+```{r}
+library(chemometrics)
+#,4,5,7,8,10,12,13,14,24,25,36,38
+res.out<-Moutlier(df[,c(2,3,4,5,7,8,10,12,14,24,25,36,38,17,28,30,37)],quantile=0.995)
+str(res.out)
+par(mfrow=c(1,1))
+plot(res.out$md, res.out$rd, pch=19, col="cyan") +
+abline(h=res.out$cutoff, lwd=2, lty = 2) +
+abline(v=res.out$cutoff, lwd=2, lty = 2)
+summary(df[which(res.out$md > res.out$cutoff),])
+summary(df)
+df = df[-which(res.out$md > res.out$cutoff),]
+```
+
+```{r}
+hist(df$outliers)
+hist(df$sevoutliers)
+```
+
+```{r, fig.width=15, fig.height=9}
+res.con <-condes(df, num.var=38)
+res.con$quanti
+res.con$quali
+res.con$category
+nums <- unlist(lapply(df, is.numeric), use.names = FALSE)
+df_nums <- df[ , nums]
+cor_num = cor(df_nums)
+corrplot(cor_num, method = 'number', number.cex = 0.8)
+```
+Load the cleaned training data
+```{r}
+if(!is.null(dev.list())) dev.off()
+rm(list=ls())
+df <- read.csv("train_cleaned.csv")
+```
+We now look for assess relations between numeric variables and the target variable. We mark variables that may have a non-linear relationship with Sale Price.
+```{r}
+cor(df$MSSubClass, df$SalePrice)
+#-.084
+plot(df$MSSubClass, df$SalePrice)
+# no obvious trend
+
+cor(df$LotFrontage, df$SalePrice)
+#.33
+plot(df$LotFrontage, df$SalePrice)
+# Apparent moderate linear relationship - high variability
+
+cor(df$LotArea, df$SalePrice)
+#.26
+plot(df$LotArea, df$SalePrice, xlim = c(0,50000))
+# Positive linear relationship with high variability
+
+cor(df$OverallQual, df$SalePrice)
+#.791
+plot(df$OverallQual, df$SalePrice)
+# A linear function would fit pretty well
+
+cor(df$OverallCond, df$SalePrice)
+#-.078   interesting that this does not have a strong correlation
+# Perhaps this could be used to explain the variability within year built
+
+plot(df$OverallCond, df$SalePrice)
+
+cor(df$YearBuilt, df$SalePrice)
+#.523
+plot(df$YearBuilt, df$SalePrice)
+# non-linear relationship 
+
+cor(df$YearRemodAdd, df$SalePrice)
+#.507 
+plot(df$YearRemodAdd, df$SalePrice)
+# Seems linear
+
+cor(df$MasVnrArea, df$SalePrice)
+# .473
+plot(df$MasVnrArea, df$SalePrice)
+# No apparent non-linear trend. If we eliminate the x=0 values, we should get a stronger cor()
+
+cor(df$BsmtFinSF1, df$SalePrice)
+# .386
+plot(df$BsmtFinSF1, df$SalePrice)
+# Linear
+
+cor(df$BsmtFinSF2, df$SalePrice)
+# -.011
+plot(df$BsmtFinSF2, df$SalePrice)
+# No apparent relationship
+
+cor(df$BsmtUnfSF, df$SalePrice)
+# .214
+plot(df$BsmtUnfSF, df$SalePrice)
+# No non-linear relationships present
+
+cor(df$TotalBsmtSF, df$SalePrice)
+# .614
+plot(df$TotalBsmtSF, df$SalesPrice)
+#  A relatively high correlation was calculated but the plot doesn't seem to indicate high
+#  ...correlation. Nevertheless no non-linear relationship stands out.
+
+cor(df$X1stFlrSF, df$SalePrice)
+# .606
+plot(df$X1stFlrSF, df$SalePrice)
+# Relationship appears fairly linear, looks like maybe a hint degree of non-linear.
+
+cor(df$X2ndFlrSF, df$SalePrice)
+# .319
+plot(df$X2ndFlrSF, df$SalePrice)
+# This would have a much much stronger correlation if we eliminated samples w/ a value of 0
+# I think a line would match pretty well, but the relationship appears slightly non-linear
+
+cor(df$LowQualFinSF, df$SalePrice)
+# .026
+plot(df$LowQualFinSF, df$SalePrice)
+# Almost all of the data falls on x = 0 zero. No apparent trend.
+
+cor(df$GrLivArea, df$SalePrice)
+#.709
+plot(df$GrLivArea, df$SalePrice)
+# Linear
+
+cor(df$BsmtFullBath, df$SalePrice)
+# .227
+plot(df$BsmtFullBath, df$SalePrice)
+# With only 4 x-axis number, it is hard to visualize any trend
+
+cor(df$BsmtHalfBath, df$SalePrice)
+# -.017
+plot(df$BsmtHalfBath, df$SalePrice)
+# Hard to visualize any trend; most data concentrated at x = 0
+
+cor(df$FullBath, df$SalePrice)
+# .561
+plot(df$FullBath, df$SalePrice)
+# Only 4 x-axis numbers present, but a positive trend is visible. I cannot distinguish
+# ...any non linear trends.
+cor(df$HalfBath, df$SalePrice)
+# .284
+plot(df$HalfBath, df$SalePrice)
+# slight positive trend
+
+cor(df$BedroomAbvGr, df$SalePrice)
+# .168
+plot(df$BedroomAbvGr, df$SalePrice)
+# No apparent non-linear trend
+
+cor(df$KitchenAbvGr, df$SalePrice)
+# -.136
+plot(df$KitchenAbvGr, df$SalePrice)
+# No visible trend
+
+cor(df$TotRmsAbvGrd, df$SalePrice)
+# .533
+plot(df$TotRmsAbvGrd, df$SalePrice)
+# clear linear relationship
+
+cor(df$Fireplaces, df$SalePrice)
+# .467
+plot(df$Fireplaces, df$SalePrice)
+# No visible evidence of a non-linear relationship
+
+cor(df$GarageYrBlt, df$SalePrice)
+# Messed up by houses with no garage!
+plot(df$GarageYrBlt, df$SalePrice, xlim = c(1900,2010))
+# non-linear!
+
+cor(df$GarageCars, df$SalePrice)
+# . 640
+plot(df$GarageCars, df$SalePrice)
+# Slightly non-linear relation
+
+cor(df$GarageArea, df$SalePrice)
+# .623
+plot(df$GarageArea, df$SalePrice)
+# non-linear!
+
+cor(df$WoodDeckSF, df$SalePrice)
+# .324
+plot(df$WoodDeckSF, df$SalePrice)
+# No visible non-linear relationship
+
+cor(df$OpenPorchSF, df$SalePrice)
+# .316
+plot(df$OpenPorchSF, df$SalePrice)
+# Hard to see much of a relationship
+
+cor(df$EnclosedPorch, df$SalePrice)
+# -.129
+plot(df$EnclosedPorch, df$SalePrice)
+# Doesn't seem to explain much, but correlation would be stronger if eliminate X=0
+
+cor(df$X3SsnPorch, df$SalePrice)
+# .0446
+plot(df$X3SsnPorch, df$SalePrice)
+# Almost all values are zero: useless
+
+cor(df$ScreenPorch, df$SalePrice)
+# .111
+plot(df$ScreenPorch, df$SalePrice)
+# No non linear relation, cor would be stronger if throw out x = 0
+
+cor(df$PoolArea, df$SalePrice)
+# .092
+plot(df$PoolArea, df$SalePrice)
+# Very few houses have pools: don't use
+
+cor(df$MiscVal, df$SalePrice)
+# -.021
+plot(df$MiscVal, df$SalePrice)
+# Very few non-zero X values: don't use
+
+cor(df$MoSold, df$SalePrice)
+# .046
+plot(df$MoSold, df$SalePrice)
+# No apparent relation
+
+cor(df$YrSold, df$SalePrice)
+# -.029
+plot(df$YrSold, df$SalePrice)
+# No apparent relation
+```
+Before moving forward, let's briefly explore some of our categorical variables' relationship with SalePrice to see if any serve as useful stand-alone predictors. Variables which seem to indicate a relation will be marked as 'Yes'.
+```{r}
+# MSZoning
+ggplot(df, aes(x = SalePrice, y = 1, color = MSZoning)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# No
+
+# Street
+ggplot(df, aes(x = SalePrice, y = 1, color = Street)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# No
+
+
+# Utilities
+ggplot(df, aes(x = SalePrice, y = 1, color = Utilities)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# No
+
+# Neighborhood
+ggplot(df, aes(x = SalePrice, y = 1, color = Neighborhood)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# Too many factors to make an ovbservation
+
+# MasVnrType
+ggplot(df, aes(x = SalePrice, y = 1, color = MasVnrType)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# Yes
+
+# Foundation
+ggplot(df, aes(x = SalePrice, y = 1, color = Foundation)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# Yes
+
+
+# BsmtExposure
+ggplot(df, aes(x = SalePrice, y = 1, color = BsmtExposure)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# Yes (slightly)
+
+# GarageType
+ggplot(df, aes(x = SalePrice, y = 1, color = GarageType)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# Yes
+
+# Heating
+ggplot(df, aes(x = SalePrice, y = 1, color = Heating)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# No
+
+# Sale Condition
+ggplot(df, aes(x = SalePrice, y = 1, color = SaleCondition)) +
+  geom_point(size = 5) +
+  labs(x = "Sale Price", y = NULL) +
+  theme_minimal() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+# Hard to say
+
+```
+
+Now we will transform the variables which have an apparent non-linear relationship with SalePrice. We experiment with a few different slightly different methods that involve transforming the explanatory variable. Our goal is to transform the data such that it's relationship with SalePrice is as linear as possible, and we evaluate this using the correlation coefficient. 
+```{r}
+# Transform year built to make the first year in the data set 0:
+min_year <- min(df$YearBuilt)
+df$transformed_year <- df$YearBuilt - min_year
+
+plot(df$YearBuilt, df$SalePrice)
+model_YearBuilt<- lm(SalePrice ~ poly(transformed_year,2, raw = FALSE, coefs = NULL), data=df)
+plot(df$transformed_year, df$SalePrice, xlim = c(0, 140))
+lines(sort(df$transformed_year), fitted(model_YearBuilt)[order(df$transformed_year)], col="red", type="l")
+# Use the coefficients from the non-linear regression to transform the data
+df$transformed_year2 <- df$transformed_year^2 * 831027.5 + df$transformed_year * 1586708
+# I found that squaring that result improves the linearity
+df$transformed_year3 <- df$transformed_year2^2
+plot(df$transformed_year3, df$SalePrice)
+cor(df$transformed_year3, df$SalePrice)
+# .588
+lm_model <- lm(df$SalePrice ~ df$transformed_year3)
+# Add the line of best fit to the plot
+abline(lm_model, col = "red")
+
+df$transformed_year4 <- df$transformed_year^2
+cor(df$transformed_year4, df$SalePrice)
+#. 566
+
+
+# 2nd transformation: GarageYrBuilt
+
+# Must deal with influential data: GarageYrBuilt = 0 (no garage)
+# try:
+
+plot(df$GarageYrBlt,df$SalePrice)
+
+# by transforming the data in this way, it successfully deals with the GarageYrBuilt = 0 (no garage) data
+df$GarageYrBlt_transformed <- ifelse(df$GarageYrBlt != 0, df$GarageYrBlt - min(df$GarageYrBlt[df$GarageYrBlt != 0]), 0)
+plot(df$GarageYrBlt_transformed,df$SalePrice)
+
+# Now we must make this relationship linear:
+
+# We start by find the corresponding non-linear model
+model_GarageYrBlt<- lm(SalePrice ~ poly(GarageYrBlt_transformed,2, raw = FALSE, coefs = NULL), data=df)
+plot(df$GarageYrBlt_transformed, df$SalePrice)
+lines(sort(df$GarageYrBlt_transformed), fitted(model_GarageYrBlt)[order(df$GarageYrBlt_transformed)], col="red", type="l")
+
+# Now we use this to transform the variable:
+
+df$GarageYrBlt_transformed2 <- 1572718 * df$GarageYrBlt_transformed + 639247.2 * df$GarageYrBlt_transformed^2
+
+plot(df$GarageYrBlt_transformed2, df$SalePrice)
+# Add the line of best fit to the plot
+lm_model_GarageYrBlt2 <- lm(df$SalePrice ~ df$GarageYrBlt_transformed2)
+abline(lm_model_GarageYrBlt2, col = "red")
+cor(df$GarageYrBlt, df$SalePrice)
+# .261
+cor(df$GarageYrBlt_transformed2, df$SalePrice)
+# .555
+df$GarageYrBlt_transformed3 <- df$GarageYrBlt_transformed^2
+cor(df$GarageYrBlt_transformed3, df$SalePrice)
+# .556
+
+
+
+# Now lets transform GarageArea
+
+df$GarageArea_transformed <- ifelse(df$GarageArea != 0, df$GarageArea - min(df$GarageArea[df$GarageArea != 0]), 0)
+
+
+plot(df$GarageArea_transformed,df$SalePrice)
+
+# We start by find the corresponding non-linear model
+model_GarageArea<- lm(SalePrice ~ poly(GarageArea_transformed,2, raw = FALSE, coefs = NULL), data=df)
+lines(sort(df$GarageArea_transformed), fitted(model_GarageArea)[order(df$GarageArea_transformed)], col="red", type="l")
+lm_model_GarageArea <- lm(df$SalePrice ~ df$GarageArea_transformed)
+abline(lm_model_GarageArea, col = "red")
+# Shows relationship is actually linear.
+
+
+# Let's move on to OverallQual
+
+plot(df$OverallQual, df$SalePrice)
+cor(df$OverallQual, df$SalePrice)
+lm_model_OverallQual <- lm(df$SalePrice ~ df$OverallQual)
+abline(lm_model_OverallQual, col = "red")
+
+# We try the same method
+model_OverallQual <- lm(SalePrice ~ poly(OverallQual,2, raw = FALSE, coefs = NULL), data=df)
+lines(sort(df$OverallQual), fitted(model_OverallQual)[order(df$OverallQual)], col="red", type="l")
+# Use the quadratic model coefficients to transform the data
+df$OverallQual2 <- 2400197 * df$OverallQual + 697256.8 * df$OverallQual^2
+
+plot(df$OverallQual2, df$SalePrice)
+cor(df$OverallQual2, df$SalePrice)
+#.813
+lm_model_OverallQual2 <- lm(df$SalePrice ~ df$OverallQual2)
+abline(lm_model_OverallQual2, col = "red")
+# Not perfect, but significantly better
+
+df$OverallQual3 <- df$OverallQual^2
+plot(df$OverallQual3, df$SalePrice)
+cor(df$OverallQual3, df$SalePrice)
+# This is slightly better
+
+
+# Now we transfrom X1ndFlrSF
+
+plot(df$X1stFlrSF, df$SalePrice)
+cor(df$X1stFlrSF, df$SalePrice)
+
+model_X1 <- lm(SalePrice ~ poly(X1stFlrSF,2, raw = FALSE, coefs = NULL), data=df)
+lines(sort(df$X1stFlrSF), fitted(model_X1)[order(df$X1stFlrSF)], col="red", type="l")
+
+# I beleive an outlier is throwing off the resulting non-linear regression
+# It's only 1 data point, I set it to the middle and the regression becomes great
+df$X1stFlrSF_removeOutlier <- ifelse(df$X1stFlrSF > 3500, 1000, df$X1stFlrSF)
+plot(df$X1stFlrSF_removeOutlier, df$SalePrice)
+cor(df$X1stFlrSF_removeOutlier, df$SalePrice)
+#.626
+model_X1_2 <- lm(SalePrice ~ poly(X1stFlrSF_removeOutlier,2, raw = FALSE, coefs = NULL), data=df)
+lines(sort(df$X1stFlrSF_removeOutlier), fitted(model_X1_2)[order(df$X1stFlrSF_removeOutlier)], col="red", type="l")
+
+# Let's make it linear now:
+
+
+df$X1stFlrSF_transformed <- 1898614 * df$X1stFlrSF_removeOutlier + 170652.5 * df$X1stFlrSF_removeOutlier^2
+plot(df$X1stFlrSF_transformed, df$SalePrice)
+cor(df$X1stFlrSF_transformed, df$SalePrice)
+#.623 This is actually worse! So perhaps the relationship was linear?
+lm_model_X1stFlrSF <- lm(df$SalePrice ~ df$X1stFlrSF_transformed)
+abline(lm_model_X1stFlrSF, col = "red")
+
+# Nevertheless, dealing with the sever outlier improved the correlation coefficient by about 2%
+
+
+# Next up: X2ndFlrSF
+
+plot(df$X2ndFlrSF, df$SalePrice)
+
+# We need to eliminate influential data:  X2ndFlrSF = 0
+
+subset_df_X2ndFlrSF <- df[df$X2ndFlrSF > 0, c("X2ndFlrSF", "SalePrice")]
+
+# Create a scatter plot
+plot(subset_df_X2ndFlrSF$X2ndFlrSF, subset_df_X2ndFlrSF$SalePrice, main = "Plot of X2ndFlrSF vs SalePrice", xlab = "X2ndFlrSF", ylab = "SalePrice")
+cor(subset_df_X2ndFlrSF$X2ndFlrSF, subset_df_X2ndFlrSF$SalePrice)
+# .673
+
+model_X2 <- lm(SalePrice ~ poly(X2ndFlrSF,2, raw = FALSE, coefs = NULL), data=subset_df_X2ndFlrSF)
+lines(sort(subset_df_X2ndFlrSF$X2ndFlrSF), fitted(model_X2)[order(subset_df_X2ndFlrSF$X2ndFlrSF)], col="red", type="l")
+
+# We use this model to transform the data
+subset_df_X2ndFlrSF$X2ndFlrSF_tranformed <- 1429718 * subset_df_X2ndFlrSF$X2ndFlrSF + 367659.3 * subset_df_X2ndFlrSF$X2ndFlrSF^2
+plot(subset_df_X2ndFlrSF$X2ndFlrSF_tranformed, subset_df_X2ndFlrSF$SalePrice)
+cor(subset_df_X2ndFlrSF$X2ndFlrSF_tranformed, subset_df_X2ndFlrSF$SalePrice)
+# .695
+lm_model_subset_X2 <- lm(subset_df_X2ndFlrSF$SalePrice ~ subset_df_X2ndFlrSF$X2ndFlrSF_tranformed)
+abline(lm_model_subset_X2, col = "red")
+
+# Don't forget that this model can only be used for predicting where X2ndFlrSF > 0
+
+
+# Now to GarageCars:
+
+plot(df$GarageCars, df$SalePrice)
+cor(df$GarageCars, df$SalePrice)
+#.64
+
+model_GarageCars <- lm(SalePrice ~ poly(GarageCars,2, raw = FALSE, coefs = NULL), data=df)
+lines(sort(df$GarageCars), fitted(model_GarageCars)[order(df$GarageCars)], col="red", type="l")
+
+df$GarageCars_transformed <- df$GarageCars^2
+plot(df$GarageCars_transformed, df$SalePrice)
+cor(df$GarageCars_transformed, df$SalePrice)
+# .671
+```
+Here we create some new variables that make sense to us. We will start with number of baths.
+```{r}
+
+df$BathFull <- df$FullBath + df$BsmtFullBath
+df$BathHalf <- df$HalfBath + df$BsmtHalfBath
+
+
+# Method 1
+
+df$Bathrooms <- 2 * df$BathFull + df$BathHalf
+
+plot(df$Bathrooms, df$SalePrice)
+lm_model_bathrooms <- lm(df$SalePrice ~ df$Bathrooms)
+abline(lm_model_bathrooms, col = "red")
+cor(df$Bathrooms, df$SalePrice)
+# .632
+
+
+# Method 2
+df$Bathrooms_factor <- interaction(df$BathFull, df$BathHalf, drop = TRUE)
+
+# Convert the combined baths to numeric factors
+
+df$CombinedBathsNumeric <- as.numeric(df$Bathrooms_factor)
+
+plot(df$CombinedBathsNumeric, df$SalePrice)
+cor(df$CombinedBathsNumeric, df$SalePrice)
+# .401: This method is worse
+
+# Let's create a variable that counts the total amount of porch
+df$TotalPorchSF <- df$WoodDeckSF + df$OpenPorchSF + df$EnclosedPorch + df$X3SsnPorch + df$ScreenPorch
+# We should also have a variable that counts the total amount of living area
+df$TotalLivingArea <- df$GrLivArea + df$BsmtFinSF1 + df$BsmtFinSF2
+```
+One project mate thought that PConc might be associated with a higher SalePrice
+```{r}
+df$Foundation2 <- ifelse(df$Foundation %in% c("PConc"), "PConc", "Other")
+e <- lm(SalePrice ~ df$Foundation2, data=df)
+summary(e)
+```
+
+Here we search for interactions between variables. We 1) use intuition to discover interactions 2) use trial and error 3) use this function to test each variable against all the others to find the variable with the "strongest interaction", which is quantified by the R-squared of a model built using only these interaction terms. 4) We look for interactions using graphs.
+```{r}
+
+
+# In the report, I include this with only one explanatory variable so as to save space.
+
+# We must remove f.SalePrice, because of course this is highly correlated with SalePrice as it is derived from SalePrice
+df_interact <- subset(df, select = -c(f.SalePrice))
+
+# In this example we will use OverallQual3
+predictor_vars <- setdiff(names(df_interact), c("SalePrice", "OverallQual3", "OverallQual2", "OverallQual", "Neighborhood"))
+# Initialize variables to store results
+best_interact_var <- NULL
+best_r_squared <- 0
+
+# Iterate through all predictor variables
+for (predictor_var in predictor_vars) {
+  # Create the interaction term
+  interaction_term <- paste("OverallQual3:", predictor_var, sep = "")
+  
+  # Create the formula for the linear model
+  formula <- as.formula(paste("SalePrice ~ OverallQual3* ", predictor_var))
+  
+  # Fit the linear model
+  model <- lm(formula, data = df_interact)
+  
+  # Get R-squared value
+  r_squared <- summary(model)$r.squared
+  
+  # Update the best interaction if the current one has a higher R-squared
+  if (r_squared > best_r_squared) {
+    best_r_squared <- r_squared
+    best_interact_var <- interaction_term
+  }}
+
+# Print the best interaction term and its corresponding R-squared
+cat("Best Interaction Term:", best_interact_var, "\n")
+cat("Best R-squared:", best_r_squared, "\n")
+
+# In many cases the strongest interaction terms were the same variables. So in some cases we implemented this in order to look for other interactions:
+# df_interact <- subset(df, select = -c(f.SalePrice, OverallQual3, OverallQual2, OverallQual, Neighborhood))
+```
+Example of looking for interactions using a graph:
+```{r}
+ggplot(df, aes(x = GarageCars_transformed, y = SalePrice, color = GarageType)) +
+  geom_point(size = 3) +
+  labs(x = "Garage Cars", y = "Sale Price") +
+  theme_minimal()
+  # Attaached and Built in stand out together. Let's seperate them.
+
+df$GarageType2 <- ifelse(df$GarageType %in% c("Attached", "BuiltIn"), "Attached/BuiltIn", "Other")
+
+ggplot(df, aes(x = GarageCars_transformed, y = SalePrice, color = GarageType2)) +
+  geom_point(size = 3) +
+  labs(x = "Garage Cars", y = "Sale Price") +
+  theme_minimal()
+# We can see that they tend to have higher sale prices.
+```
+We create the model beginning with the variables that seem to be the best predictors, then add terms one by one. We look at the R-Squared value as we add each term, and check to see if there is a significant increase in the Multiple R-Squared. If there is, the term is under consideration to be kept. We then, check the p-value of the new term alone against sale-price. We want to make sure each term has a low p-value to avoid over fitting our model.
+```{r}
+# Testing the p-values of our terms:
+term1 <- lm(df$SalePrice ~ df$OverallQual3*df$GarageCars_transformed)
+summary(term1)
+term2 <- lm(df$SalePrice ~ df$GarageCars_transformed*df$GarageType2)
+summary(term2)
+term3 <- lm(df$SalePrice ~ df$X1stFlrSF_transformed*df$LotFrontage)
+summary(term3)
+term33 <- lm(df$SalePrice ~ df$X1stFlrSF_transformed+df$LotFrontage)
+summary(term33)
+# p-value of the interaction term is to high; will remove this interaction.
+term4 <- lm(df$SalePrice ~ df$YearBuilt)
+summary(term4)
+term44 <- lm(df$SalePrice ~ df$transformed_year3)
+summary(term44)
+term5 <- lm(df$SalePrice ~ df$Fireplaces)
+summary(term5)
+term6 <- lm(df$SalePrice ~ df$X2ndFlrSF*df$BsmtFinSF1)
+summary(term6)
+# Interaction variable insiginfigant: add each term without interaction.
+term7 <- lm(df$SalePrice ~ df$MasVnrArea*df$Neighborhood)
+summary(term7)
+# The interaction variables are insiginificant. Most neighborhoods experience a small, p-value, so instead we will include neighborhood as a variable on its own.
+term8 <- lm(df$SalePrice ~ df$GrLivArea*df$OverallCond)
+summary(term8)
+term9 <- lm(df$SalePrice ~ df$OverallQual3*df$Neighborhood)
+summary(term9)
+# P-values are too low; remove to avoid over fitting
+term10 <- lm(df$SalePrice ~ df$LotArea*df$Neighborhood)
+summary(term10)
+# P-values are too low; remove to avoid over fitting
+term11 <- lm(df$SalePrice ~ df$GrLivArea*df$Neighborhood)
+summary(term11)
+# P-values are too low; remove to avoid over fitting, but keep GrLivArea
+term12 <- lm(df$SalePrice ~ df$SaleCondition*df$TotalLivingArea)
+summary(term12)
+# Too many low p values
+term13 <- lm(df$SalePrice ~ df$SaleCondition)
+summary(term13)
+# Too many low p values
+term14 <- lm(df$SalePrice ~ df$outliers*df$f.GarageCar)
+summary(term14)
+term15 <- lm(df$SalePrice ~ df$TotalPorchSF)
+summary(term15)
+term16 <- lm(df$SalePrice ~ df$Bathrooms)
+summary(term16)
+
+
+```
+The final model:
+```{r}
+Final_Model <- lm(df$SalePrice ~ df$OverallQual3*df$GarageCars_transformed + df$GarageCars_transformed*df$GarageType2 + df$YearBuilt + df$Fireplaces + df$X2ndFlrSF + df$BsmtFinSF1 + df$Neighborhood + df$GrLivArea*df$OverallCond + df$outliers*df$f.GarageCar + df$TotalPorchSF + df$Bathrooms)
+summary(Final_Model)
+
+Other_model <- lm(df$SalePrice ~ df$OverallQual3*df$GarageCars_transformed + df$GarageCars_transformed*df$GarageType2 + df$YearBuilt + df$Fireplaces  + + df$X2ndFlrSF + df$BsmtFinSF1 + df$Neighborhood + df$GrLivArea*df$OverallCond + df$GrLivArea*df$Neighborhood + df$SaleCondition*df$TotalLivingArea + df$outliers*df$f.GarageCar)
+summary(Other_model)
+# This model includes the interaction term df$GrLivArea*df$Neighborhood. We removed this interaction term from the final model so as to avoid over fitting; the p-values were not high enough. However, given that this term reduced our model's multiple R-squared by over .03, we include it for comparison. 
+```
+We load perform operation on the test data set that are necessary for the model:
+```{r}
+dt <- read.csv("test_cleaned.csv")
+
+min_year <- min(df$YearBuilt)
+dt$transformed_year <- dt$YearBuilt - min_year
+dt$transformed_year2 <- dt$transformed_year^2 * 831027.5 + dt$transformed_year * 1586708
+dt$transformed_year3 <- dt$transformed_year2^2
+dt$GarageYrBlt_transformed <- ifelse(dt$GarageYrBlt != 0, dt$GarageYrBlt - min(dt$GarageYrBlt[dt$GarageYrBlt != 0]), 0)
+dt$GarageYrBlt_transformed2 <- 1572718 * dt$GarageYrBlt_transformed + 639247.2 * dt$GarageYrBlt_transformed^2
+dt$GarageArea_transformed <- ifelse(dt$GarageArea != 0, df$GarageArea - min(dt$GarageArea[dt$GarageArea != 0]), 0)
+dt$OverallQual2 <- 2400197 * dt$OverallQual + 697256.8 * dt$OverallQual^2
+dt$OverallQual3 <- dt$OverallQual^2
+dt$X1stFlrSF_transformed <- 1898614*dt$X1stFlrSF + 170652.5*dt$X1stFlrSF^2
+dt$GarageCars_transformed <- dt$GarageCars^2
+dt$BathFull <- dt$FullBath + dt$BsmtFullBath
+dt$BathHalf <- dt$HalfBath + dt$BsmtHalfBath
+dt$Bathrooms <- 2 * dt$BathFull + dt$BathHalf
+dt$TotalPorchSF <- dt$WoodDeckSF + dt$OpenPorchSF + dt$EnclosedPorch + dt$X3SsnPorch + dt$ScreenPorch
+dt$TotalLivingArea <- dt$GrLivArea + dt$BsmtFinSF1 + dt$BsmtFinSF2
+dt$Foundation2 <- ifelse(dt$Foundation %in% c("PConc"), "PConc", "Other")
+
+```
+We run the model on the test data set:
+```{r}
+# Load the required libraries
+library(dplyr)  # for data manipulation
+library(modelr) # for working with models
+
+
+# Make predictions on the test dataset
+predictions <- predict(Final_Model, newdata = dt)
+
+# Optionally, you can create a data frame with actual and predicted values
+#results <- data.frame(Actual = dt$SalePrice_Prediction, Predicted = predictions)
+
+# Display the results
+#print(results)
+par(mfrow=c(2,2))
+plot(Final_Model)
+par(mfrow=c(1,1))
+
+sam.fit <- predict.lm(Final_Model, dt, se.fit=TRUE, interval="prediction" , level=0.95)
+sam.fit$fit
+
+```
+The distribution of predicted SalePrice in the test data compared to the distribution of SalePrice in the training data:
+```{r}
+ks.test(df$SalePrice, predictions)
+#lines(sort(predictions), col="red", type="l")
+plot(density(predictions), col = "blue", main = "Comparison of Distributions", ylim = c(0, 0.000008))
+lines(density(df$SalePrice), col = "red")
+legend("topright", legend = c("Column 1", "Column 2"), fill = c("blue", "red"))
+
+```
+Study of influential data (a priori)
+```{r}
+mean_hat <- mean(hatvalues(Final_Model));mean_hat
+priori <- which(hatvalues(Final_Model)>3*mean_hat)
+length(priori)
+
+influencePlot(Final_Model, col = "orange", pch = 19, id = list(method = "noteworthy", n = 3))
+
+```
+A posteriori
+```{r}
+betas <- as.data.frame(dfbetas(Final_Model))
+betas_cutoff = 2 / sqrt(dim(df)[1])
+betas_cutoff
+
+cooksd <- cooks.distance(Final_Model)
+Boxplot(cooksd, id=list(labels=rownames(df)))
+abline(h = betas_cutoff, col = "red", lty = 2)
+
+influential <-c("524", "600", "1299", "957", "1183"); influential
+influential_rnms <-which(rownames(df)%in%influential); 
+
+length(rownames(df))
+length(rownames(df[-influential_rnms,]))
+df <- df[-influential_rnms,]
+
+Final_Model <- lm(df$SalePrice ~ df$OverallQual3*df$GarageCars_transformed + df$GarageCars_transformed*df$GarageType2 + df$YearBuilt + df$Fireplaces + df$X2ndFlrSF + df$BsmtFinSF1 + df$Neighborhood + df$GrLivArea*df$OverallCond + df$outliers*df$f.GarageCar + df$TotalPorchSF + df$Bathrooms)
+summary(Final_Model)
+
+par(mfrow=c(2,2))
+plot(Final_Model)
+par(mfrow=c(1,1))
+
+influencePlot(Final_Model, col = "orange", pch = 19, id = list(method = "noteworthy", n = 3))
+Boxplot( cooks.distance(Final_Model) )
+```
+Final conclusions
+```{r}
+avPlots(Final_Model)
+```
